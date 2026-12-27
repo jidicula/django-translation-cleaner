@@ -105,38 +105,40 @@ func main() {
 
 	var unusedCount int
 	var unused string
-	var w *bufio.Writer
 	var tempFiles []string
 
 	translationRegex := regexp.MustCompile(`(?m)^msgid.*$`)
-	commentRegex := regexp.MustCompile(`(?m)^#.*$`)
+
 	for _, path := range translationFiles {
 		f, err := os.Open(path)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(4)
 		}
-		defer f.Close()
+		var w *bufio.Writer
+		var tempF *os.File
 
 		if !*check {
 			tempFileName := path + "_tmp"
-			var tempF *os.File
 			tempF, err = os.Create(tempFileName)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(6)
 			}
-			defer tempF.Close()
+
 			w = bufio.NewWriter(tempF)
 			tempFiles = append(tempFiles, tempFileName)
 		}
 
 		scanner := bufio.NewScanner(f)
+		var metadata strings.Builder
 		write := true
 		for scanner.Scan() {
-			if translationRegex.MatchString(scanner.Text()) {
+			line := scanner.Text()
+			isTranslation := translationRegex.MatchString(line)
+			if isTranslation {
 				write = true
-				translation := strings.Split(scanner.Text(), "msgid ")[1]
+				translation := strings.Split(line, "msgid ")[1]
 
 				translation = strings.Trim(translation, `"`)
 				var used bool
@@ -154,22 +156,45 @@ func main() {
 					}
 				}
 			}
-			if commentRegex.MatchString(scanner.Text()) {
-				write = true
+			if *check {
+				continue
 			}
-			if !*check {
-
-				if write {
-					_, err = w.WriteString(scanner.Text() + "\n")
-					if err != nil {
-						fmt.Fprintln(os.Stderr, err)
-						os.Exit(7)
-					}
+			// Hold comments and context until we know whether to keep their msgid.
+			switch {
+			case strings.HasPrefix(line, "#~"):
+				write = true // Preserve obsolete entries.
+			case strings.HasPrefix(line, "#"), strings.HasPrefix(line, "msgctxt "),
+				metadata.Len() > 0 && strings.HasPrefix(line, "\""):
+				metadata.WriteString(line + "\n")
+				continue
+			case metadata.Len() > 0 && !isTranslation:
+				write = true // Standalone comments.
+			}
+			if write {
+				if _, err = w.WriteString(metadata.String() + line + "\n"); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(7)
 				}
 			}
+			metadata.Reset()
+		}
+		if err = scanner.Err(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(4)
+		}
+		if err = f.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(4)
 		}
 		if !*check {
+			if _, err = w.WriteString(metadata.String()); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(7)
+			}
 			err = w.Flush()
+			if err == nil {
+				err = tempF.Close()
+			}
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(8)
