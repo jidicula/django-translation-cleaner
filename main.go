@@ -74,18 +74,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Parse repo's gitignore
-	gitignorePath := filepath.Join(absRoot, ".gitignore")
-
-	// Include venv in case it's not ignored
-	ignore, err := ignore.CompileIgnoreFileAndLines(gitignorePath, ".venv")
+	rules, err := loadIgnoreRules(absRoot)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(3)
 	}
 
 	// Clean ignored files from list of .po files
-	translationFiles = cleanIgnoredPaths(translationFiles, ignore)
+	translationFiles = cleanIgnoredPaths(translationFiles, rules)
 	// fmt.Println(translationFiles)
 
 	pythonFiles, err := walkMatch(absRoot, "*.py")
@@ -94,14 +90,14 @@ func main() {
 		os.Exit(10)
 	}
 
-	pythonFiles = cleanIgnoredPaths(pythonFiles, ignore)
+	pythonFiles = cleanIgnoredPaths(pythonFiles, rules)
 	htmlFiles, err := walkMatch(absRoot, "*.html")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(11)
 	}
 
-	htmlFiles = cleanIgnoredPaths(htmlFiles, ignore)
+	htmlFiles = cleanIgnoredPaths(htmlFiles, rules)
 
 	var unusedCount int
 	var unused string
@@ -236,11 +232,40 @@ func walkMatch(root, pattern string) ([]string, error) {
 	return matches, nil
 }
 
-// cleanIgnoredFiles cleans gitignored paths from a list of filepaths.
-func cleanIgnoredPaths(files []string, ignore *ignore.GitIgnore) []string {
+type ignoreRules struct {
+	dir      string
+	patterns *ignore.GitIgnore
+}
+
+// loadIgnoreRules looks for the closest .gitignore at or above root,
+// without crossing a repository boundary. Always exclude .venv.
+func loadIgnoreRules(root string) (ignoreRules, error) {
+	for dir := root; ; dir = filepath.Dir(dir) {
+		patterns, err := ignore.CompileIgnoreFileAndLines(filepath.Join(dir, ".gitignore"), ".venv")
+		if err == nil {
+			return ignoreRules{dir, patterns}, nil
+		}
+		if !os.IsNotExist(err) {
+			return ignoreRules{}, err
+		}
+
+		_, err = os.Lstat(filepath.Join(dir, ".git"))
+		if err == nil || filepath.Dir(dir) == dir {
+			break
+		}
+		if !os.IsNotExist(err) {
+			return ignoreRules{}, err
+		}
+	}
+	return ignoreRules{root, ignore.CompileIgnoreLines(".venv")}, nil
+}
+
+// cleanIgnoredPaths matches paths relative to the directory containing .gitignore.
+func cleanIgnoredPaths(files []string, rules ignoreRules) []string {
 	var trackedFiles []string
 	for _, name := range files {
-		if !ignore.MatchesPath(name) {
+		relative := strings.TrimPrefix(name, rules.dir)
+		if !rules.patterns.MatchesPath(strings.TrimPrefix(relative, string(filepath.Separator))) {
 			trackedFiles = append(trackedFiles, name)
 		}
 	}

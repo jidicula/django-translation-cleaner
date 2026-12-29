@@ -30,5 +30,9 @@ translations, prints them to stdout and returns non-zero exit code:
 django-translation-cleaner --check /path/to/repo
 ```
 
+The cleaner uses the nearest `.gitignore` in the given directory or its
+parents, stopping at the repository root. It always excludes `.venv`,
+even when there is no `.gitignore`.
+
 # GitHub Action
 Coming soon!
